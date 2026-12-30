@@ -90,6 +90,28 @@ def test_two_modules_with_the_same_name_are_not_guessed():
     assert certain == [] and never == []
 
 
+def test_standard_library_and_other_packages_are_not_the_file_with_the_same_name():
+    loads = "def loads(text):\n    return text\n"
+    use = "import json\nfrom json import loads\n\ndef one(x):\n    return json.loads(x)\n\ndef two(x):\n    return loads(x)\n"
+    near = "from .json import loads\n\ndef three(x):\n    return loads(x)\n"
+    full = "from app.json import loads\n\ndef four(x):\n    return loads(x)\n"
+    files = {"src/app/__init__.py": "", "src/app/json.py": loads, "src/app/use.py": use, "src/app/near.py": near, "full.py": full}
+    modules = {p: code.parse(p, s) for p, s in files.items()}
+    certain, never = code.callers(modules, modules["src/app/json.py"], "loads")
+    assert [(u.name, line) for u, line in certain] == [("three", 4), ("four", 4)] and never == []
+    # requests is an installed package here, because app/requests.py would have to be imported as app.requests
+    files = {"app/__init__.py": "", "app/requests.py": "def get(x):\n    return x\n", "use.py": "import requests\n\ndef one(x):\n    return requests.get(x)\n"}
+    modules = {p: code.parse(p, s) for p, s in files.items()}
+    assert code.callers(modules, modules["app/requests.py"], "get") == ([], [])
+
+
+def test_a_call_inside_an_inner_function_is_not_a_direct_call():
+    use = NEW + "\ndef outer():\n    def inner(n):\n        return fee(n)\n    return inner\n\ndef each(ns):\n    return map(lambda n: fee(n), ns)\n"
+    modules = {"shop.py": code.parse("shop.py", use)}
+    certain, never = code.callers(modules, modules["shop.py"], "fee")
+    assert [u.name for u, _ in certain] == ["each"] and never == []
+
+
 def test_comments_and_docstrings_are_not_changes():
     quiz = build(project(OLD, OLD.replace("    if", '    """Fee."""\n    # note\n    if', 1)), run=True)
     assert quiz.changed == 0 and quiz.questions == []
@@ -342,6 +364,14 @@ def test_nothing_changed_does_not_block(repo):
 def test_clear_messages(repo, args, words):
     done = run_cli(repo, *args)
     assert done.returncode == 2 and words in done.stderr and "Traceback" not in done.stderr
+
+
+def test_history_without_a_common_commit_is_explained(repo):
+    git_run(repo, "checkout", "--orphan", "lone")
+    git_run(repo, "commit", "-m", "lone")
+    for args in ([], ["main"]):
+        done = run_cli(repo, *args)
+        assert done.returncode == 2 and "No common commit with main was found." in done.stderr
 
 
 def test_calls_file_only_takes_plain_values(tmp_path):

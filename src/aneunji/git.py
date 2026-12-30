@@ -52,6 +52,13 @@ def commit(root: Path, name: str) -> str | None:
         return None
 
 
+def branch_point(root: Path, one: str, other: str, name: str) -> str:
+    try:
+        return git(root, "merge-base", one, other).decode().strip()
+    except Problem:
+        raise Problem(f"No common commit with {name} was found. In a shallow clone, run git fetch --unshallow first.") from None
+
+
 def choose_base(root: Path, head: str | None) -> str:
     """The point where this work left the main branch, or HEAD when the changes are not committed yet."""
     tip = commit(root, head or "HEAD")
@@ -59,8 +66,7 @@ def choose_base(root: Path, head: str | None) -> str:
         raise Problem("There is no commit to compare with yet.")
     for name in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
         if other := commit(root, name):
-            base = git(root, "merge-base", tip, other).decode().strip()
-            return base  # equal to the tip when this commit is already in the main branch: then nothing differs
+            return branch_point(root, tip, other, name)  # equal to the tip when this commit is already in the main branch: then nothing differs
     raise Problem("Could not tell what to compare with. Name a commit or branch, for example: aneunji main")
 
 
@@ -114,7 +120,7 @@ def read(folder: Path, base: str | None, head: str | None) -> Project:
         found = commit(root, base)
         if not found:
             raise Problem(f"{base!r} does not name a commit or branch.")
-        start = git(root, "merge-base", found, head or "HEAD").decode().strip()
+        start = branch_point(root, found, head or "HEAD", base)
     else:
         start = choose_base(root, head)
     parts = git(root, "diff", "--name-status", "-z", "-M", start, *([head] if head else []), "--").decode("utf-8", "replace").split("\0")

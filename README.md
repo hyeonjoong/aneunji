@@ -97,7 +97,7 @@ Only plain values such as `discount(100, 'gold')` are accepted.
 exec aneunji --head HEAD --run --gate
 ```
 
-It reads your answers from the terminal, not from a pipe, and exits with 2 if there is no terminal. An agent that controls a terminal can still answer it, and anyone can skip a hook. It is a habit, not a lock.
+It reads your answers from the terminal, not from a pipe, and exits with 2 if there is no terminal. It asks about the commit you have checked out, also when you push another branch. An agent that controls a terminal can still answer it, and anyone can skip a hook. It is a habit, not a lock.
 
 ## What was tested
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -388,8 +389,24 @@ def units(module: Module) -> list[tuple[Unit, ast.AST]]:
     return found
 
 
-def matches(imported: str, module: Module) -> bool:
-    return module.dotted == imported or module.dotted.endswith("." + imported)
+def matches(imported: str, module: Module, packages: set[str], relative: bool = False) -> bool:
+    """Whether an import of this name may mean this file."""
+    if not relative and imported.split(".")[0] in sys.stdlib_module_names:
+        return False  # `import json` is the standard library, also when the project has an app/json.py
+    if module.dotted == imported:
+        return True
+    above = module.dotted.removesuffix("." + imported)  # such as src, but a package would have to be named in the import
+    return above != module.dotted and (relative or above not in packages)
+
+
+def own_nodes(function: ast.AST) -> list[ast.AST]:
+    """The nodes of a function without those of functions and classes defined inside it, which run on their own."""
+    found, waiting = [], [function]
+    while waiting:
+        node = waiting.pop(0)
+        found.append(node)
+        waiting += [n for n in ast.iter_child_nodes(node) if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    return found
 
 
 def callers(modules: dict[str, Module], target: Module, name: str) -> tuple[list[tuple[Unit, int]], list[Unit]]:
@@ -399,6 +416,11 @@ def callers(modules: dict[str, Module], target: Module, name: str) -> tuple[list
     """
     certain, never = [], []
     aliases = other_names(modules, name)
+    packages = {m.dotted for m in modules.values() if m.path.endswith("__init__.py")}
+
+    def is_target(imported: str, relative: bool = False) -> bool:
+        return matches(imported, target, packages, relative) and sum(matches(imported, m, packages, relative) for m in modules.values()) == 1
+
     for module in modules.values():
         if not any(n in module.source for n in aliases):  # a quick look first: walking every file is slow in a large project
             never += [unit for unit, _ in units(module) if unit.name.split(".")[-1] != name]
@@ -410,15 +432,15 @@ def callers(modules: dict[str, Module], target: Module, name: str) -> tuple[list
         for node in module.tree.body:
             if isinstance(node, ast.ImportFrom) and node.module:
                 full = node.module
-                if matches(full, target) and sum(matches(full, m) for m in modules.values()) == 1:
+                if is_target(full, node.level > 0):
                     direct |= {a.asname or a.name for a in node.names if a.name == name}
                 for a in node.names:
                     whole = f"{full}.{a.name}"
-                    if matches(whole, target) and sum(matches(whole, m) for m in modules.values()) == 1:
+                    if is_target(whole, node.level > 0):
                         through.add(a.asname or a.name)
             elif isinstance(node, ast.Import):
                 for a in node.names:
-                    if matches(a.name, target) and sum(matches(a.name, m) for m in modules.values()) == 1 and (a.asname or "." not in a.name):
+                    if is_target(a.name) and (a.asname or "." not in a.name):
                         through.add(a.asname or a.name)
         direct = {n for n in direct if len(module.bound.get(n, [])) == 1}
         through = {n for n in through if len(module.bound.get(n, [])) == 1}
@@ -431,7 +453,7 @@ def callers(modules: dict[str, Module], target: Module, name: str) -> tuple[list
             hidden = local_names(node) | {n.name for n in ast.walk(node) if n is not node and isinstance(n, (ast.FunctionDef, ast.ClassDef))}
             hidden |= {(a.asname or a.name) for n in ast.walk(node) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
             line = None
-            for call in ast.walk(node):
+            for call in own_nodes(node):
                 if isinstance(call, ast.Call):
                     f = call.func
                     if isinstance(f, ast.Name) and f.id in direct - hidden:
